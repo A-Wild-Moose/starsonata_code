@@ -1,6 +1,4 @@
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -8,7 +6,6 @@ use regex::Regex;
 use once_cell::sync::Lazy;
 use colored::Colorize;
 use thousands::Separable;
-use tokio::runtime::Builder;
 use tokio::signal::ctrl_c;
 use tokio::time::timeout;
 
