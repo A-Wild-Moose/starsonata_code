@@ -1,16 +1,21 @@
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use std::fs::File;
 use std::io::{BufWriter, Write};
+use std::time::Duration;
 
+use futures::StreamExt;
 use regex::Regex;
 use once_cell::sync::Lazy;
 use colored::Colorize;
 use thousands::Separable;
+use tokio::runtime::Builder;
+use tokio::signal::ctrl_c;
+use tokio::time::timeout;
 
-use shop_manager::device::get_pcap_capture;
+use ssdevice::async_get_ss_pcap_stream;
 
 
-fn convert_price(a: &str) -> i64 {
+async fn convert_price(a: &str) -> i64 {
     let b = a.replace(",", "");  // american style, know that these are thousands separators
 
     if b.ends_with(&['t', 'b','m'][..]) {
@@ -28,7 +33,7 @@ fn convert_price(a: &str) -> i64 {
     }
 }
 
-fn check_update_price(prices: Vec<i64>, shops: Vec<String>) -> (Option<i64>, Option<i64>, Option<i64>){
+async fn check_update_price(prices: Vec<i64>, shops: Vec<String>) -> (Option<i64>, Option<i64>, Option<i64>){
     let original_price = match shops.iter().position(|r| r == "Shadow Shop") {
         Some(a) => Some(prices[a]),
         None => None
@@ -58,7 +63,7 @@ fn check_update_price(prices: Vec<i64>, shops: Vec<String>) -> (Option<i64>, Opt
     (original_price, cheapest_price, new_price)
 }
 
-fn print_price_update(item: &str, original: Option<i64>, cheapest: Option<i64>, new: Option<i64>) -> Option<String> {
+async fn print_price_update(item: &str, original: Option<i64>, cheapest: Option<i64>, new: Option<i64>) -> Option<String> {
     let width = 40;
     // case 1: original == cheapest == new
     // case 2: original > cheapest > new
@@ -111,15 +116,12 @@ fn print_price_update(item: &str, original: Option<i64>, cheapest: Option<i64>, 
 }
 
 
-fn main() {
-    let running = Arc::new(AtomicBool::new(true));
-    let r = running.clone();
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let running = Arc::new(Mutex::new(true));
+    let r_clone = running.clone();
 
-    ctrlc::set_handler(move || {
-        r.store(false, Ordering::SeqCst);
-    }).expect("Error setting Ctrl-C handler");
-
-    let mut cap = get_pcap_capture();
+    let mut stream = async_get_ss_pcap_stream().await.unwrap();
 
     static RE_MC: Lazy<Regex> = Lazy::new(|| Regex::new(
         r"\x10\x09\[\[(?<item>[[:word:] '-]*)\]\][\r\n]{2}   Average(?ms:.*?)Most profitable"
@@ -132,19 +134,29 @@ fn main() {
 
     let mut lines: Vec<String> = Vec::with_capacity(50);
 
-
     // let file = File::create("raw/raw.txt").unwrap();
     // let mut wrt = BufWriter::new(&file);
 
+    tokio::spawn(async move {
+        match ctrl_c().await {
+            Ok(()) => {
+                *r_clone.lock().expect("Unable to acquire running lock") = false;
+                println!("recieved ctrl_c");
+            },
+            Err(err) => {
+                eprintln!("Unable to listen for shutdown signal: {}", err);
+                *r_clone.lock().expect("Unable to acquire running lock") = false;
+            }
+        }
+    });
 
-    while running.load(Ordering::SeqCst) {
-        let Ok(packet) = cap.next_packet() else {
-            continue;
+    while *running.lock().expect("Unable to acquire running lock") {
+        let raw_data = match timeout(Duration::new(1, 0), stream.next()).await {
+            Ok(a) => a.unwrap().unwrap(),
+            Err(_) => continue
         };
-        let data = String::from_utf8_lossy(packet.data);
-
-
-        // wrt.write(&packet.data).unwrap();
+        let data = String::from_utf8_lossy(&raw_data);
+        println!("\n[]{}", data);
 
         for cmatch in RE_MC.find_iter(&data) {
             let mc_data = cmatch.as_str();
@@ -157,13 +169,13 @@ fn main() {
 
             for shop_caps in RE_SHOPS.captures_iter(mc_data) {
                 let (_, [price, shop]) = shop_caps.extract();
-                prices.push(convert_price(price));
+                prices.push(convert_price(price).await);
                 shops.push(shop.to_string());
             }
-    
-            let (original, cheap, new_price) = check_update_price(prices, shops);
-    
-            let line = print_price_update(item, original, cheap, new_price);
+
+            let (original, cheap, new_price) = check_update_price(prices, shops).await;
+
+            let line = print_price_update(item, original, cheap, new_price).await;
             match line {
                 Some(l) => lines.push(l),
                 None => {}
