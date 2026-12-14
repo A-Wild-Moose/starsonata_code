@@ -1,0 +1,2 @@
+[build]
+rustflags = ["-L", "../npcap-sdk-1.17/Lib/x64"]
