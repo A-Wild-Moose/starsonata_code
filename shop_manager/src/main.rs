@@ -1,15 +1,14 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, LazyLock};
 use std::time::Duration;
 
 use futures::StreamExt;
 use regex::Regex;
-use once_cell::sync::Lazy;
 use colored::Colorize;
 use thousands::Separable;
 use tokio::signal::ctrl_c;
 use tokio::time::timeout;
 
-use ssdevice::async_get_ss_pcap_stream;
+use ssdevice::*;
 
 
 async fn convert_price(a: &str) -> i64 {
@@ -48,9 +47,10 @@ async fn check_update_price(prices: Vec<i64>, shops: Vec<String>) -> (Option<i64
             "Pun and Done" => prices[0],
             "Firestar Base" => prices[0],
             "BASED" => prices[0],
-            "Maly Shop" => prices[0],
+            // "Maly Shop" => prices[0],
             "pp" => prices[0],
             "Pete's Place" => prices[0],
+            "Buge" => prices[0],
             _ => (0.99 * prices[0] as f64) as i64
         };
         (Some(prices[0]), Some(np))
@@ -120,12 +120,12 @@ async fn main() {
 
     let mut stream = async_get_ss_pcap_stream().await.unwrap();
 
-    static RE_MC: Lazy<Regex> = Lazy::new(|| Regex::new(
+    static RE_MC: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r"\x10\x09\[\[(?<item>[[:word:] '-]*)\]\][\r\n]{2}   Average(?ms:.*?)Most profitable"
     ).unwrap());
 
     // [ 0]   2.00b (  14): @["Free Market" :148242573 (Cheaps)]
-    static RE_SHOPS: Lazy<Regex> = Lazy::new(|| Regex::new(
+    static RE_SHOPS: LazyLock<Regex> = LazyLock::new(|| Regex::new(
         r#"  \[..\][ ]*(?<price>[\d\.]*[tbm]?) \(.{4}\): @\[".*" :\d* \((?<shop>[[:word:] ]*)\)\][\r\n]"#
     ).unwrap());
 
@@ -153,7 +153,6 @@ async fn main() {
             Err(_) => continue
         };
         let data = String::from_utf8_lossy(&raw_data);
-        println!("\n[]{}", data);
 
         for cmatch in RE_MC.find_iter(&data) {
             let mc_data = cmatch.as_str();
@@ -196,12 +195,12 @@ async fn main() {
 //     let _ = rdr.read_to_end(&mut buf).unwrap();
 //     let data = String::from_utf8_lossy(&buf);
 
-//     static RE_MC: Lazy<Regex> = Lazy::new(|| Regex::new(
+//     static RE_MC: LazyLock<Regex> = LazyLock::new(|| Regex::new(
 //         r"\x10\x09(?<item>[[:word:] '-]*)[\r\n]{2}   Average(?ms:.*?)Most profitable"
 //     ).unwrap());
 
 //     // [ 0]  12.17b (   1): Free Market: Cult of Labrador
-//     static RE_shops: Lazy<Regex> = Lazy::new(|| Regex::new(
+//     static RE_shops: LazyLock<Regex> = LazyLock::new(|| Regex::new(
 //         r"  \[..\][ ]*(?<price>[\d\.]*[tbm]?) \(.*\): .*: (?<shop>.*)[\r\n]"
 //     ).unwrap());
 
